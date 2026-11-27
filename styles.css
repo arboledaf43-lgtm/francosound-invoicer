@@ -167,6 +167,22 @@ input:focus, select:focus, textarea:focus { border-color: var(--text); }
 .time-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
 .time-row input { font-size: 22px !important; font-variant-numeric: tabular-nums; }
 .btn.now { width: auto; padding: 0 18px; }
+.time-row.out-row { grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
+.out-row input[type=time] { font-size: 20px !important; padding-left: 10px; padding-right: 8px; }
+.out-row .btn.now { padding: 0 12px; gap: 6px; }
+#outDateText { display: flex; flex-direction: column; align-items: center; }
+.date-chip {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-height: var(--tap); padding: 0 8px; border: 1px solid var(--line-2); border-radius: 12px;
+  font-size: 13px; line-height: 1.2; text-align: center; cursor: pointer; white-space: nowrap;
+}
+.date-chip b { font-weight: 600; }
+.date-chip small { color: var(--muted); font-size: 11px; }
+.date-chip.later { border-color: var(--text); }
+.date-chip input { position: absolute; inset: 0; width: 100% !important; height: 100% !important; min-height: 0 !important; padding: 0 !important; opacity: 0; cursor: pointer; }
+.date-chip.bad, input.bad { border-color: var(--danger) !important; color: var(--danger); }
+.date-chip.bad small { color: var(--danger); }
+.order-warn { margin: 0; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 12px; background: #2a1212; color: #ff8f8f; font-size: 14px; }
 .calc { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-top: 4px; }
 .calc p { margin: 0; }
 .calc-rows { display: flex; flex-direction: column; gap: 6px; font-size: 15px; }

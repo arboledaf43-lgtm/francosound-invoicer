@@ -13,8 +13,9 @@ Open http://localhost:8765. Run the pay-engine tests with `node --test tests/pay
 
 ## Hosting
 
-Hosted on GitHub Pages. To update: bump `VERSION` in `sw.js`, then on github.com use
-Add file → Upload files, drag in the changed files and commit. The app updates the next time it's opened.
+Hosted on GitHub Pages. To update: bump `VERSION` in `sw.js` and `APP_VERSION` in `js/app.js` together, then on github.com use
+Add file → Upload files, drag in the changed files and commit. The app checks for updates whenever it comes to the front and reloads itself once
+when one is ready. Settings → Check for updates does the same on demand.
 
 ## Install
 
