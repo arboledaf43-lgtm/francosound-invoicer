@@ -5,7 +5,7 @@ import {
 } from './pay.js';
 import { buildPdf, buildBackup, readBackup, applyBackup, compressImage } from './exports.js';
 
-const APP_VERSION = 'v5'; // keep in step with VERSION in sw.js
+const APP_VERSION = 'v6'; // keep in step with VERSION in sw.js
 const $app = document.getElementById('app');
 const S = {
   clients: [], events: [],
@@ -139,6 +139,14 @@ function dateRange(e) {
   return a === b ? a : `${a} – ${b}`;
 }
 
+// "Sent to Housecall" mark. sentTotal remembers the total at that moment, so later edits get flagged.
+const cents = n => Math.round((n || 0) * 100);
+const changedSinceSent = (e, total) => e.sentToHcp && e.sentTotal != null && cents(e.sentTotal) !== cents(total);
+const sentPills = (e, total) => !e.sentToHcp ? '' :
+  `<span class="pill sent">${ic('check')} Sent to Housecall${e.sentAt ? ' ' + mmddyy(e.sentAt) : ''}</span>` +
+  (changedSinceSent(e, total) ? `<span class="pill changed">Total changed since sent</span>` : '');
+const needsSending = e => !e.sentToHcp && ctx(e).totals.total > 0;
+
 const mapLink = place => `<a class="place" href="https://maps.apple.com/?q=${encodeURIComponent(place)}" target="_blank" rel="noopener">${ic('pin')} ${esc(place)}</a>`;
 
 const rateText = r => `${money(r.dayRate)}/day · ${money(r.otAfter ? r.dayRate / r.otAfter : 0)}/hr · OT after ${fmtHrs(r.otAfter)}h${r.dtAfter ? ` · DT after ${fmtHrs(r.dtAfter)}h` : ''}`;
@@ -215,6 +223,7 @@ function viewHome() {
     return `<a class="card client-card" href="#/client/${c.id}" data-search="${esc(`${c.company} ${c.contactName || ''}`.toLowerCase())}">
       <div class="row-b"><b>${esc(c.company)}</b><span>${money(c.dayRate)}/day</span></div>
       <div class="muted">OT after ${fmtHrs(c.otAfter)}h${c.dtAfter ? ` · DT after ${fmtHrs(c.dtAfter)}h` : ''} · ${plural(evs.length, 'event')}</div>
+      ${(n => n ? `<div class="pills"><span class="pill">${n} not sent to Housecall</span></div>` : '')(evs.filter(needsSending).length)}
     </a>`;
   }).join('');
 
@@ -245,6 +254,7 @@ function viewClient(id) {
         <div class="row-b"><b>${esc(e.name)}</b><b>${money(totals.total)}</b></div>
         <div class="muted">${e.jobNumber ? `#${esc(e.jobNumber)} · ` : ''}${esc(e.position)} · ${plural(totals.days, 'day')} · ${dateRange(e)}</div>
         ${e.location ? `<div class="muted small">${esc(e.location)}</div>` : ''}
+        ${e.sentToHcp ? `<div class="pills">${sentPills(e, totals.total)}</div>` : ''}
       </a>`;
     }).join('') || `<div class="empty"><h2>No events yet</h2><p class="muted">Create an event for each show or job number.</p></div>`}
     <button class="btn primary" data-act="new-event" data-id="${id}">${ic('plus')} New event</button>
@@ -278,6 +288,7 @@ async function viewEvent(id) {
       <div class="small dim">${rateText(rate)}${rate.overridden ? ' · event rate' : ''}</div>
     </div>
     ${e.location ? mapLink(e.location) : ''}
+    ${e.sentToHcp ? `<div class="pills">${sentPills(e, totals.total)}</div>` : ''}
     ${totals.incomplete ? `<p class="warn small">${plural(totals.incomplete, 'day')} without times ${totals.incomplete === 1 ? "isn't" : "aren't"} counted yet.</p>` : ''}
     <h2 class="section">Days</h2>
     ${days || '<p class="muted">Add a day for each date you worked.</p>'}
@@ -374,6 +385,14 @@ function viewExport(id) {
     <div class="row-b grand"><span>Invoice total</span><b>${money(totals.total)}</b></div>
 
     <button class="btn primary" data-act="copy-claude" data-id="${id}">${ic('spark')} Copy for Claude in Chrome</button>
+    ${e.sentToHcp
+      ? `<div class="sent-box">
+          <div><b>${ic('check')} Sent to Housecall${e.sentAt ? ` on ${mmddyy(e.sentAt)}` : ''}</b>${e.sentTotal != null ? ` · ${money(e.sentTotal)}` : ''}</div>
+          ${changedSinceSent(e, totals.total) ? `<div class="warn small">The total is now ${money(totals.total)}. Update the invoice in Housecall Pro, then mark it sent again.</div>` : ''}
+        </div>
+        ${changedSinceSent(e, totals.total) ? `<button class="btn" data-act="toggle-sent" data-mode="resend" data-id="${id}">${ic('check')} Mark sent again at ${money(totals.total)}</button>` : ''}
+        <button class="btn" data-act="toggle-sent" data-id="${id}">Mark as not sent</button>`
+      : `<button class="btn" data-act="toggle-sent" data-id="${id}">${ic('check')} Mark as sent to Housecall</button>`}
     <button class="btn" data-act="pdf" data-id="${id}">${ic('file')} PDF summary</button>
     <details class="preview"><summary>Preview the Claude in Chrome instructions</summary><pre>${esc(claudeBlock({ client, event: e, lines }))}</pre></details>`,
   );
@@ -695,6 +714,7 @@ const actions = {
       title: e.name,
       body: `<div class="menu">
         <button type="button" class="btn" data-act="edit-event" data-id="${e.id}">${ic('edit')} Edit event</button>
+        <button type="button" class="btn" data-act="toggle-sent" data-id="${e.id}">${ic('check')} ${e.sentToHcp ? 'Mark as not sent to Housecall' : 'Mark as sent to Housecall'}</button>
         <button type="button" class="btn" data-act="dup-event" data-id="${e.id}">${ic('dup')} Duplicate for a new date</button>
         <button type="button" class="btn danger" data-act="delete-event" data-id="${e.id}">${ic('trash')} Delete event</button>
       </div>`,
@@ -764,6 +784,19 @@ const actions = {
     rerender();
   },
   copy: el => copyText(el.dataset.text),
+  'toggle-sent': async el => {
+    const e = byId(S.events, el.dataset.id);
+    const total = ctx(e).totals.total;
+    if (e.sentToHcp && el.dataset.mode !== 'resend') {
+      e.sentToHcp = false; e.sentAt = ''; e.sentTotal = null;
+      toast('Marked as not sent');
+    } else {
+      e.sentToHcp = true; e.sentAt = todayISO(); e.sentTotal = total;
+      toast(`Marked as sent to Housecall · ${money(total)}`);
+    }
+    await saveEvent(e);
+    rerender();
+  },
   'copy-claude': el => {
     const e = byId(S.events, el.dataset.id);
     const { client, rate } = ctx(e);
