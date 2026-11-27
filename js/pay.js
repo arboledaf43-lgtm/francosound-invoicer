@@ -30,10 +30,27 @@ export const todayISO = () => toISO(new Date());
 export const addDays = (iso, n) => { const d = parse(iso); d.setDate(d.getDate() + n); return toISO(d); };
 export const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
 export const weekday = iso => iso ? parse(iso).toLocaleDateString('en-US', { weekday: 'short' }) : '';
+export const mmdd = iso => iso ? iso.slice(5).replace('-', '/') : '';
+
 export function mmddyy(iso) {
   if (!iso) return '';
   const [y, m, d] = iso.split('-');
   return `${m}/${d}/${y.slice(2)}`;
+}
+
+// Clock-out date: the saved one, or for days saved before it existed, the clock-in date
+// (next day when the clock-out time is earlier than the clock-in time).
+export function clockOutDateFor(day = {}) {
+  if (day.clockOutDate) return day.clockOutDate;
+  if (!day.date) return '';
+  const a = toMinutes(day.clockIn), b = toMinutes(day.clockOut);
+  return a != null && b != null && b < a ? addDays(day.date, 1) : day.date;
+}
+
+// "2:00AM", or "2:00AM (11/28)" when clock-out falls on a later date than clock-in.
+export function fmtClockOut(day, fmt = '12h') {
+  const od = clockOutDateFor(day);
+  return fmtTime(day.clockOut, fmt) + (od && day.date && od !== day.date ? ` (${mmdd(od)})` : '');
 }
 
 // ---------- rates
@@ -57,14 +74,17 @@ export function computeDay(day = {}, rate) {
   const dtAfter = rate.dtAfter != null && +rate.dtAfter > otAfter ? +rate.dtAfter : null;
   const hourly = otAfter > 0 ? dayRate / otAfter : 0;
   const out = {
-    complete: false, overnight: false, span: 0, lunch: 0, worked: 0, ot: 0, dt: 0,
+    complete: false, invalid: false, overnight: false, outDate: '', span: 0, lunch: 0, worked: 0, ot: 0, dt: 0,
     hourly, otRate: hourly * 1.5, dtRate: hourly * 2, otAfter, dtAfter,
     dayPay: 0, otPay: 0, dtPay: 0, total: 0,
   };
   const a = toMinutes(day.clockIn), b = toMinutes(day.clockOut);
   if (a == null || b == null) return out;
-  let span = b - a;
-  if (span < 0) { span += 1440; out.overnight = true; }
+  const outDate = clockOutDateFor(day);
+  const span = (day.date && outDate ? daysBetween(day.date, outDate) * 1440 : 0) + b - a;
+  if (span < 0) { out.invalid = true; return out; } // clock-out before clock-in
+  out.outDate = outDate;
+  out.overnight = !!day.date && outDate !== day.date;
   const lunchMin = Math.round((+day.lunch || 0) * 60);
   const worked = Math.max(0, span - lunchMin) / 60;
   out.complete = true;
@@ -105,7 +125,7 @@ export function breakdownText(c) {
 
 export function hcpLines(event, rate, timeFmt = '12h') {
   return eventTotals(event, rate).rows.filter(r => r.calc.complete).map(({ day, calc }) => {
-    let desc = `Clock-in:${fmtTime(day.clockIn, timeFmt)} / Clock-out:${fmtTime(day.clockOut, timeFmt)} / Lunch:${fmtHrs(day.lunch)}hr / O.T.: ${fmtHrs(calc.ot)}hrs`;
+    let desc = `Clock-in:${fmtTime(day.clockIn, timeFmt)} / Clock-out:${fmtClockOut(day, timeFmt)} / Lunch:${fmtHrs(day.lunch)}hr / O.T.: ${fmtHrs(calc.ot)}hrs`;
     if (calc.dt > 0) desc += ` / D.T.: ${fmtHrs(calc.dt)}hrs`;
     return { date: day.date, name: `${event.position} - ${event.name} ${mmddyy(day.date)}`, desc, qty: '1.0', price: calc.total };
   });

@@ -1,10 +1,11 @@
 import * as db from './db.js';
 import {
   computeDay, effectiveRate, eventTotals, sortDays, hcpLines, claudeBlock, breakdownText,
-  money, fmtHrs, fmtTime, mmddyy, weekday, addDays, daysBetween, todayISO,
+  money, fmtHrs, fmtTime, mmddyy, mmdd, weekday, addDays, daysBetween, todayISO, clockOutDateFor, fmtClockOut,
 } from './pay.js';
 import { buildPdf, buildBackup, readBackup, applyBackup, compressImage } from './exports.js';
 
+const APP_VERSION = 'v5'; // keep in step with VERSION in sw.js
 const $app = document.getElementById('app');
 const S = {
   clients: [], events: [],
@@ -112,6 +113,12 @@ async function load() {
   [S.clients, S.events] = await Promise.all([db.getAll('clients'), db.getAll('events')]);
   const s = await db.get('meta', 'settings');
   if (s) Object.assign(S.settings, s.value);
+  // Days saved before clock-out dates existed: clock-in date, or the next day for overnight times.
+  for (const e of S.events) {
+    let changed = false;
+    for (const d of e.days || []) if (!d.clockOutDate && d.date) { d.clockOutDate = clockOutDateFor(d); changed = true; }
+    if (changed) await db.put('events', e);
+  }
 }
 const saveSettings = () => db.put('meta', { key: 'settings', value: S.settings });
 async function saveClient(c) { c.updatedAt = Date.now(); await db.put('clients', c); upsert(S.clients, c); }
@@ -255,7 +262,7 @@ async function viewEvent(id) {
   const days = totals.rows.map(({ day: d, calc }) => `<a class="card" href="#/event/${e.id}/day/${d.id}">
     <div class="row-b"><b>${weekday(d.date)} ${mmddyy(d.date)}</b><b>${calc.complete ? money(calc.total) : '—'}</b></div>
     ${calc.complete
-      ? `<div class="muted">In ${fmtTime(d.clockIn, S.settings.timeFormat)} · Lunch ${fmtHrs(d.lunch)}h · Out ${fmtTime(d.clockOut, S.settings.timeFormat)}${calc.overnight ? ' (+1)' : ''}</div>
+      ? `<div class="muted">In ${fmtTime(d.clockIn, S.settings.timeFormat)} · Lunch ${fmtHrs(d.lunch)}h · ${calc.overnight ? `Clock-out: ${fmtClockOut(d, S.settings.timeFormat)}` : `Out ${fmtTime(d.clockOut, S.settings.timeFormat)}`}</div>
          <div class="muted">${fmtHrs(calc.worked)}h worked${calc.worked < rate.otAfter ? ' (min day)' : ''}</div>
          <div class="muted small">${breakdownText(calc)}</div>`
       : '<div class="muted warn">Times not entered</div>'}
@@ -288,11 +295,13 @@ async function viewEvent(id) {
   );
 }
 
-function calcHtml(calc, rate) {
+function calcHtml(calc, rate, d) {
+  if (calc.invalid) return '<p class="muted">Hours can\'t be calculated until clock-out is after clock-in.</p>';
   if (!calc.complete) return '<p class="muted">Enter clock-in and clock-out to calculate.</p>';
+  const tf = S.settings.timeFormat;
   return `<div class="calc-rows">
     <div class="row-b"><span>Hours worked</span><b>${fmtHrs(calc.worked)}h</b></div>
-    <div class="muted small">${fmtHrs(calc.span)}h on the clock${calc.overnight ? ' (past midnight)' : ''}${calc.lunch ? ` − ${fmtHrs(calc.lunch)}h lunch` : ''}</div>
+    <div class="muted small">${calc.overnight ? `${mmdd(d.date)} ${fmtTime(d.clockIn, tf)} → ${mmdd(calc.outDate)} ${fmtTime(d.clockOut, tf)} = ` : ''}${fmtHrs(calc.span)}h on the clock${calc.lunch ? ` − ${fmtHrs(calc.lunch)}h lunch` : ''}</div>
     <div class="row-b"><span>Day rate${calc.worked < rate.otAfter ? ' (minimum)' : ` (first ${fmtHrs(rate.otAfter)}h)`}</span><span>${money(calc.dayPay)}</span></div>
     ${calc.ot > 0 ? `<div class="row-b"><span>OT ${fmtHrs(calc.ot)}h × ${money(calc.otRate)}</span><span>${money(calc.otPay)}</span></div>` : ''}
     ${calc.dt > 0 ? `<div class="row-b"><span>DT ${fmtHrs(calc.dt)}h × ${money(calc.dtRate)}</span><span>${money(calc.dtPay)}</span></div>` : ''}
@@ -306,6 +315,7 @@ function viewDay(eid, did) {
   if (!d) return go(e ? `#/event/${eid}` : '#/');
   const { rate } = ctx(e);
   const lunchIsChip = LUNCH_CHIPS.includes(+d.lunch);
+  dayDraft = { ...d, clockOutDate: clockOutDateFor(d) || d.date };
   render(
     header({ title: `${weekday(d.date)} ${mmddyy(d.date)}`, kicker: e.name, back: `#/event/${eid}` }),
     `<div class="day-form" data-event="${eid}" data-day="${did}">
@@ -320,12 +330,14 @@ function viewDay(eid, did) {
           <input class="chip-input ${lunchIsChip ? '' : 'on'}" type="number" inputmode="decimal" min="0" step="0.25" data-day-field="lunch" value="${lunchIsChip ? '' : val(d.lunch)}" placeholder="Other" aria-label="Other lunch length in hours">
         </div>
       </div>
-      <div class="time-row">
+      <div class="time-row out-row">
         ${field('Clock-out', `<input type="time" data-day-field="clockOut" value="${val(d.clockOut)}">`)}
+        <label class="date-chip ${dayDraft.clockOutDate !== d.date ? 'later' : ''}"><span id="outDateText">${outDateText(dayDraft)}</span><input type="date" data-day-field="clockOutDate" value="${val(dayDraft.clockOutDate)}" aria-label="Clock-out date"></label>
         <button class="btn now" data-act="now" data-field="clockOut">${ic('clock')} Now</button>
       </div>
+      <p class="order-warn" id="orderWarn" hidden></p>
     </div>
-    <div class="calc" id="calc">${calcHtml(computeDay(d, rate), rate)}</div>
+    <div class="calc" id="calc">${calcHtml(computeDay(d, rate), rate, d)}</div>
 
     <h2 class="section">Clock-in photos</h2>
     <div class="thumbs">${(d.photoIds || []).map(p => `<button class="thumb" data-act="photo" data-blob="${p}" data-event="${eid}" data-day="${did}" aria-label="View photo"><img data-blob="${p}" alt=""></button>`).join('')}</div>
@@ -391,6 +403,10 @@ async function viewSettings() {
     <div class="field"><span>Custom positions</span>
       ${s.customPositions.length ? `<div class="chips">${s.customPositions.map(p => `<button class="chip on" data-act="remove-position" data-v="${esc(p)}" aria-label="Remove ${esc(p)}">${esc(p)} ${ic('x')}</button>`).join('')}</div>` : '<small>Add one by choosing "Custom" when you create an event.</small>'}
     </div>
+
+    <h2 class="section">App</h2>
+    <div class="info small"><div>Version ${APP_VERSION}</div></div>
+    <button class="btn" data-act="check-update">${ic('download')} Check for updates</button>
 
     <h2 class="section">This device</h2>
     <div class="info small">
@@ -543,11 +559,15 @@ function duplicateForm(src) {
       }
       const srcDays = sortDays(src.days);
       const off = first ? daysBetween(first, d.firstDate) : 0;
-      const days = (srcDays.length ? srcDays : [{}]).map(x => ({
-        id: db.uid(), date: x.date ? addDays(x.date, off) : d.firstDate,
-        clockIn: d.copyTimes ? x.clockIn || '' : '', clockOut: d.copyTimes ? x.clockOut || '' : '',
-        lunch: d.copyTimes ? x.lunch || 0 : 0, photoIds: [], updatedAt: Date.now(),
-      }));
+      const days = (srcDays.length ? srcDays : [{}]).map(x => {
+        const date = x.date ? addDays(x.date, off) : d.firstDate;
+        return {
+          id: db.uid(), date,
+          clockIn: d.copyTimes ? x.clockIn || '' : '', clockOut: d.copyTimes ? x.clockOut || '' : '',
+          clockOutDate: d.copyTimes && x.date ? addDays(clockOutDateFor(x), off) : date,
+          lunch: d.copyTimes ? x.lunch || 0 : 0, photoIds: [], updatedAt: Date.now(),
+        };
+      });
       const rec = {
         id: db.uid(), clientId: src.clientId, createdAt: Date.now(), name: d.name.trim(), jobNumber: d.jobNumber.trim(),
         location: src.location || '', position: src.position, override: { ...(src.override || {}) }, notes: src.notes || '', days, fileIds,
@@ -573,20 +593,45 @@ function dayRef(el) {
   return { e, d: e.days.find(x => x.id === box.dataset.day) };
 }
 
+// What's on the open day screen. Saved to the day only while clock-out isn't before clock-in.
+let dayDraft = null;
+
+function outDateText(x) {
+  const od = x.clockOutDate || x.date, diff = x.date && od ? daysBetween(x.date, od) : 0;
+  return `<b>${weekday(od)} ${mmdd(od)}</b><small>${diff === 0 ? 'same day' : diff > 0 ? `+${plural(diff, 'day')}` : 'before clock-in'}</small>`;
+}
+
 async function updateDay(el, patch) {
   const { e, d } = dayRef(el);
-  Object.assign(d, patch, { updatedAt: Date.now() });
-  await saveEvent(e);
+  // Moving the clock-in date moves the clock-out date with it.
+  if (patch.date && dayDraft.date && dayDraft.clockOutDate) patch.clockOutDate = addDays(dayDraft.clockOutDate, daysBetween(dayDraft.date, patch.date));
+  Object.assign(dayDraft, patch);
   const { rate } = ctx(e);
-  document.getElementById('calc').innerHTML = calcHtml(computeDay(d, rate), rate);
-  document.querySelector('.top h1').textContent = `${weekday(d.date)} ${mmddyy(d.date)}`;
-  document.querySelectorAll('[data-act=lunch]').forEach(b => b.classList.toggle('on', +b.dataset.h === +d.lunch));
-  document.querySelector('.chip-input').classList.toggle('on', !LUNCH_CHIPS.includes(+d.lunch));
+  const calc = computeDay(dayDraft, rate);
+
+  const outInput = document.querySelector('[data-day-field="clockOutDate"]');
+  outInput.value = dayDraft.clockOutDate;
+  const chip = outInput.closest('.date-chip');
+  document.getElementById('outDateText').innerHTML = outDateText(dayDraft);
+  chip.classList.toggle('later', dayDraft.clockOutDate !== dayDraft.date);
+  chip.classList.toggle('bad', calc.invalid);
+  document.querySelector('[data-day-field="clockOut"]').classList.toggle('bad', calc.invalid);
+  const warn = document.getElementById('orderWarn');
+  warn.hidden = !calc.invalid;
+  if (calc.invalid) warn.textContent = `Clock-out is before clock-in. Set the clock-out date to ${mmdd(addDays(dayDraft.date, 1))} or later. Not saved until fixed.`;
+  document.querySelector('.top h1').textContent = `${weekday(dayDraft.date)} ${mmddyy(dayDraft.date)}`;
+  document.querySelectorAll('[data-act=lunch]').forEach(b => b.classList.toggle('on', +b.dataset.h === +dayDraft.lunch));
+  document.querySelector('.chip-input').classList.toggle('on', !LUNCH_CHIPS.includes(+dayDraft.lunch));
+  document.getElementById('calc').innerHTML = calcHtml(calc, rate, dayDraft);
+  if (calc.invalid) return;
+
+  Object.assign(d, dayDraft, { updatedAt: Date.now() });
+  await saveEvent(e);
 }
 
 function onDayField(input) {
   const f = input.dataset.dayField;
-  if ((f === 'date' || f === 'lunch') && input.value === '') return;
+  if ((f === 'date' || f === 'lunch' || f === 'clockOutDate') && input.value === '') return;
   updateDay(input, { [f]: f === 'lunch' ? Math.max(0, +input.value || 0) : input.value });
 }
 
@@ -674,7 +719,8 @@ const actions = {
   'add-day': async el => {
     const e = byId(S.events, el.dataset.id);
     const last = sortDays(e.days).at(-1);
-    const d = { id: db.uid(), date: last ? addDays(last.date, 1) : todayISO(), clockIn: '', clockOut: '', lunch: 0, photoIds: [], updatedAt: Date.now() };
+    const date = last ? addDays(last.date, 1) : todayISO();
+    const d = { id: db.uid(), date, clockIn: '', clockOut: '', clockOutDate: date, lunch: 0, photoIds: [], updatedAt: Date.now() };
     e.days.push(d);
     await saveEvent(e);
     go(`#/event/${e.id}/day/${d.id}`);
@@ -692,7 +738,8 @@ const actions = {
     const input = document.querySelector(`[data-day-field="${el.dataset.field}"]`);
     const n = new Date();
     input.value = `${String(n.getHours()).padStart(2, '0')}:${String(n.getMinutes()).padStart(2, '0')}`;
-    onDayField(input);
+    // Clock-out "Now" also sets today's date, so a 2am load-out lands on the right day.
+    updateDay(input, el.dataset.field === 'clockOut' ? { clockOut: input.value, clockOutDate: todayISO() } : { [el.dataset.field]: input.value });
   },
   lunch: el => {
     document.querySelector('[data-day-field="lunch"]').value = '';
@@ -743,6 +790,14 @@ const actions = {
         rerender();
       }
     } catch (x) { console.error(x); toast(x.message); }
+  },
+  'check-update': async () => {
+    const reg = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
+    if (!reg) return location.reload();
+    toast('Checking for updates…');
+    await reg.update().catch(() => {});
+    // A new version reloads the app by itself once it's ready (see controllerchange below).
+    toast(reg.installing || reg.waiting ? 'Updating…' : `You're on the latest version (${APP_VERSION})`);
   },
   'time-format': async el => { S.settings.timeFormat = el.dataset.v; await saveSettings(); rerender(); },
   'remove-position': async el => {
@@ -798,6 +853,10 @@ document.addEventListener('change', ev => {
   }
 });
 
+document.addEventListener('click', ev => {
+  if (ev.target.matches('.date-chip input')) try { ev.target.showPicker(); } catch {}
+});
+
 document.addEventListener('input', ev => {
   const t = ev.target;
   if (t.matches('[data-day-field="lunch"]')) onDayField(t);
@@ -817,6 +876,9 @@ document.addEventListener('input', ev => {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     // When an update takes over, reload once so the new version shows right away.
     if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js').then(reg => {
+      // iPhone home screen apps usually resume instead of restarting, so check for updates each time the app comes back.
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(() => {});
   }
 })();

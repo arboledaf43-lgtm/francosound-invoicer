@@ -1,6 +1,6 @@
 // PDF summary and backup/restore. Uses window.jspdf and window.JSZip (loaded in index.html).
 import * as db from './db.js';
-import { money, fmtHrs, fmtTime, mmddyy, weekday, breakdownText, sortDays } from './pay.js';
+import { money, fmtHrs, fmtTime, fmtClockOut, mmddyy, weekday, breakdownText, sortDays } from './pay.js';
 
 // ---------- images
 
@@ -75,7 +75,7 @@ export async function buildPdf({ event, client, rate, totals, settings }) {
   y = Math.max(startY + left.length * 14, ry) + 18;
 
   // Day table
-  const cols = [['Date', M], ['In', 140], ['Out', 196], ['Lunch', 252], ['Hours', 300], ['OT', 350], ['DT', 395], ['Total', W - M]];
+  const cols = [['Date', M], ['In', 128], ['Out', 178], ['Lunch', 268], ['Hours', 312], ['OT', 356], ['DT', 396], ['Total', W - M]];
   doc.setFillColor(235, 235, 235); doc.rect(M - 6, y - 12, W - 2 * M + 12, 20, 'F');
   font(9, 'bold', 40);
   cols.forEach(([h, x], i) => text(h, x, y + 2, i === cols.length - 1 ? { align: 'right' } : undefined));
@@ -85,16 +85,16 @@ export async function buildPdf({ event, client, rate, totals, settings }) {
     font(10, 'normal', 20);
     text(`${weekday(day.date)} ${mmddyy(day.date)}`, M, y);
     if (calc.complete) {
-      text(fmtTime(day.clockIn, fmt), 140, y);
-      text(fmtTime(day.clockOut, fmt) + (calc.overnight ? ' +1' : ''), 196, y);
-      text(`${fmtHrs(day.lunch)}h`, 252, y);
-      text(fmtHrs(calc.worked), 300, y);
-      text(calc.ot ? fmtHrs(calc.ot) : '–', 350, y);
-      text(calc.dt ? fmtHrs(calc.dt) : '–', 395, y);
+      text(fmtTime(day.clockIn, fmt), 128, y);
+      text(fmtClockOut(day, fmt), 178, y);
+      text(`${fmtHrs(day.lunch)}h`, 268, y);
+      text(fmtHrs(calc.worked), 312, y);
+      text(calc.ot ? fmtHrs(calc.ot) : '–', 356, y);
+      text(calc.dt ? fmtHrs(calc.dt) : '–', 396, y);
       font(10, 'bold', 20); text(money(calc.total), W - M, y, { align: 'right' });
-      font(8, 'normal', 120); text(breakdownText(calc), 140, y + 12);
+      font(8, 'normal', 120); text(breakdownText(calc), 128, y + 12);
     } else {
-      font(9, 'italic', 120); text('Times not entered — not included in total', 140, y);
+      font(9, 'italic', 120); text(calc.invalid ? 'Clock-out is before clock-in — not included in total' : 'Times not entered — not included in total', 128, y);
     }
     y += 26;
     doc.setDrawColor(225); doc.line(M - 6, y - 10, W - M + 6, y - 10);
