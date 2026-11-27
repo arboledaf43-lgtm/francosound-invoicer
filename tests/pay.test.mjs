@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeDay, effectiveRate, eventTotals, hcpLines, claudeBlock, fmtTime, mmddyy, addDays, daysBetween } from '../js/pay.js';
+import { computeDay, effectiveRate, eventTotals, hcpLines, claudeBlock, fmtTime, mmddyy, addDays, daysBetween, clockOutDateFor, fmtClockOut } from '../js/pay.js';
 
 const rate = { dayRate: 500, otAfter: 10, dtAfter: 12 };
 const day = (clockIn, clockOut, lunch = 1) => ({ date: '2026-10-14', clockIn, clockOut, lunch });
@@ -90,4 +90,33 @@ test('lunch is only subtracted when entered', () => {
   assert.equal(noLunch.total, 690);
   const withLunch = computeDay(day('12:00', '23:00', 1), { dayRate: 600, otAfter: 10, dtAfter: 12 });
   assert.deepEqual([withLunch.span, withLunch.lunch, withLunch.worked, withLunch.total], [11, 1, 10, 600]);
+});
+
+test('clock-out date drives the hours', () => {
+  const r = { dayRate: 500, otAfter: 10, dtAfter: 12 };
+  const overnight = computeDay({ date: '2026-11-27', clockIn: '15:00', clockOut: '02:00', clockOutDate: '2026-11-28', lunch: 1 }, r);
+  assert.deepEqual([overnight.worked, overnight.overnight, overnight.total], [10, true, 500]);
+  // 2-day load-out: 18:00 Fri to 08:00 Sun = 38h on the clock
+  const long = computeDay({ date: '2026-11-27', clockIn: '18:00', clockOut: '08:00', clockOutDate: '2026-11-29', lunch: 0 }, r);
+  assert.equal(long.worked, 38);
+  // Same date set explicitly: no midnight guessing, so this is invalid
+  const bad = computeDay({ date: '2026-11-27', clockIn: '15:00', clockOut: '02:00', clockOutDate: '2026-11-27', lunch: 1 }, r);
+  assert.deepEqual([bad.invalid, bad.complete, bad.total], [true, false, 0]);
+  assert.equal(eventTotals({ days: [{ date: '2026-11-27', clockIn: '15:00', clockOut: '02:00', clockOutDate: '2026-11-27' }] }, r).total, 0);
+});
+
+test('older saved days get a clock-out date', () => {
+  assert.equal(clockOutDateFor({ date: '2026-11-27', clockIn: '15:00', clockOut: '02:00' }), '2026-11-28');
+  assert.equal(clockOutDateFor({ date: '2026-11-27', clockIn: '08:00', clockOut: '20:00' }), '2026-11-27');
+  assert.equal(clockOutDateFor({ date: '2026-12-31', clockIn: '20:00', clockOut: '01:00' }), '2027-01-01');
+});
+
+test('clock-out date shows only when it differs', () => {
+  const night = { date: '2026-11-27', clockIn: '15:00', clockOut: '02:00', clockOutDate: '2026-11-28', lunch: 1 };
+  assert.equal(fmtClockOut(night), '2:00AM (11/28)');
+  assert.equal(fmtClockOut({ date: '2026-11-27', clockIn: '08:00', clockOut: '20:00', clockOutDate: '2026-11-27' }), '8:00PM');
+  const [line] = hcpLines({ name: 'Fall Tour', position: 'A2', days: [night] }, { dayRate: 500, otAfter: 10, dtAfter: 12 });
+  assert.equal(line.name, 'A2 - Fall Tour 11/27/26');
+  assert.equal(line.desc, 'Clock-in:3:00PM / Clock-out:2:00AM (11/28) / Lunch:1hr / O.T.: 0hrs');
+  assert.match(claudeBlock({ client: { company: 'X' }, event: { name: 'Fall Tour' }, lines: [line] }), /Clock-out:2:00AM \(11\/28\)/);
 });
